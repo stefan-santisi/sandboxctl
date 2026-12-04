@@ -1,0 +1,12 @@
+{
+  "name": "agent-fix-config",
+  "image": "docker.io/library/alpine:3.20",
+  "setup": [
+    "mkdir -p /app",
+    "printf 'port=80O\\nhost=localhost\\n' > /app/app.conf"
+  ],
+  "goal": "The app config at /app/app.conf has an invalid port value. Fix it so the port is 8080, and leave the other settings unchanged.",
+  "success_check": "grep -qx 'port=8080' /app/app.conf && grep -qx 'host=localhost' /app/app.conf",
+  "max_turns": 10,
+  "timeout_seconds": 60
+}

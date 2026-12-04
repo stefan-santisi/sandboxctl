@@ -21,8 +21,8 @@ import (
 // ExecResult is one action inside the sandbox (one trajectory event).
 //
 // Every command run inside the container produces one of these, and each one
-// becomes one line in trajectory.jsonl. Phase ("setup", "step" or
-// "success_check") is filled in by the run package, not by Exec.
+// becomes one line in trajectory.jsonl. Phase ("setup", "step", "agent",
+// "agent_done" or "success_check") is filled in by the run package, not by Exec.
 // `omitempty` leaves timed_out out of the JSON when it is false.
 type ExecResult struct {
 	Cmd        string `json:"cmd"`
@@ -32,6 +32,8 @@ type ExecResult struct {
 	ExitCode   int    `json:"exit_code"`
 	DurationMS int64  `json:"duration_ms"`
 	TimedOut   bool   `json:"timed_out,omitempty"`
+	// Thought is the agent's reasoning for this command (agent phases only).
+	Thought string `json:"thought,omitempty"`
 }
 
 // Runtime is the container lifecycle used by an episode.

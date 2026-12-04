@@ -1,0 +1,15 @@
+{
+  "name": "agent-find-largest",
+  "image": "docker.io/library/alpine:3.20",
+  "setup": [
+    "mkdir -p /data/logs /data/cache",
+    "head -c 2000 /dev/zero > /data/logs/app.log",
+    "head -c 90000 /dev/zero > /data/cache/blob.bin",
+    "head -c 50000 /dev/zero > /data/logs/old.log",
+    "head -c 10 /dev/zero > /data/readme.txt"
+  ],
+  "goal": "Find the largest file anywhere under /data and write its full path, and nothing else, to /tmp/answer.txt.",
+  "success_check": "test \"$(tr -d ' \\n' < /tmp/answer.txt)\" = /data/cache/blob.bin",
+  "max_turns": 12,
+  "timeout_seconds": 60
+}

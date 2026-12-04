@@ -1,7 +1,8 @@
 // Command sandboxctl is the CLI entry point. It only parses arguments and
 // hands off to the internal packages:
 //
-//	run      → internal/task (load specs) + internal/run (execute episodes)
+//	run      → internal/task (load specs) + internal/run (execute episodes),
+//	           with internal/agent choosing commands for tasks that have a goal
 //	list     → internal/list (read past results)
 //	teardown → internal/sandbox (remove containers)
 //
@@ -18,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 
+	"sandboxctl/internal/agent"
 	"sandboxctl/internal/list"
 	"sandboxctl/internal/run"
 	"sandboxctl/internal/sandbox"
@@ -26,7 +28,7 @@ import (
 
 // usage is printed for `sandboxctl help` and on bad input. The backticks make
 // a raw string literal, so the newlines are kept exactly as typed.
-const usage = `sandboxctl — run scripted agent tasks in disposable containers.
+const usage = `sandboxctl — run scripted or LLM agent tasks in disposable containers.
 
 Usage:
   sandboxctl run    -task FILE [options]
@@ -40,6 +42,10 @@ Run options:
   -repeat N          Repeat each task N times (default: 1)
   -parallel N        Worker pool size for repeated/multiple episodes (default: 1)
   -keep              Leave the container running after the episode
+
+Agent options (tasks with a "goal" instead of "steps"):
+  -model NAME        Ollama model that picks the commands (default: mistral)
+  -ollama-url URL    Ollama server (default: $OLLAMA_HOST or http://localhost:11434)
 `
 
 func main() {
@@ -99,6 +105,8 @@ func cmdRun(ctx context.Context, args []string) error {
 	repeat := fs.Int("repeat", 1, "repeat each task N times")
 	parallel := fs.Int("parallel", 1, "number of concurrent episodes")
 	keep := fs.Bool("keep", false, "do not teardown the container")
+	model := fs.String("model", "mistral", "Ollama model for goal tasks")
+	ollamaURL := fs.String("ollama-url", "", "Ollama server URL (default $OLLAMA_HOST or http://localhost:11434)")
 	fs.Var(&tasks, "task", "task spec JSON (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -121,12 +129,34 @@ func cmdRun(ctx context.Context, args []string) error {
 	// Build the job list up front: every task file × repeat count. All specs
 	// are loaded and validated before any container starts, so a typo in the
 	// third file fails fast instead of after two episodes have run.
-	var jobs []run.Job
+	var specs []task.Spec
+	needAgent := false
 	for _, path := range tasks {
 		spec, err := task.Load(path)
 		if err != nil {
 			return err
 		}
+		specs = append(specs, spec)
+		needAgent = needAgent || spec.HasGoal()
+	}
+
+	// Goal tasks need a model. Check Ollama is up and the model is pulled
+	// now, so a missing `ollama pull` fails before any container starts.
+	var policy agent.Policy
+	if needAgent {
+		base, err := agent.ResolveURL(*ollamaURL)
+		if err != nil {
+			return err
+		}
+		o := agent.NewOllama(base, *model)
+		if err := o.Check(ctx); err != nil {
+			return err
+		}
+		policy = o
+	}
+
+	var jobs []run.Job
+	for _, spec := range specs {
 		for i := 0; i < *repeat; i++ {
 			jobs = append(jobs, run.Job{
 				Spec: spec,
@@ -134,6 +164,7 @@ func cmdRun(ctx context.Context, args []string) error {
 					ResultsDir: *results,
 					ResetFrom:  *resetFrom,
 					Keep:       *keep,
+					Policy:     policy,
 				},
 			})
 		}

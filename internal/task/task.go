@@ -15,9 +15,14 @@ import (
 // Mapping to reinforcement-learning terms:
 //   - Image        = initial state (every episode starts from the same image)
 //   - Setup        = commands that prepare the environment (not the "agent")
-//   - Steps        = the agent's actions, run in order
+//   - Steps        = scripted actions, run in order
+//   - Goal         = instead of Steps: a plain-English goal for an LLM agent,
+//     which picks its own commands one at a time (see internal/agent)
+//   - MaxTurns     = the most commands the agent may run (default 15)
 //   - SuccessCheck = how the episode is scored (exit 0 → reward 1.0)
-//   - TimeoutSeconds = the horizon: how long the episode may run in total
+//   - TimeoutSeconds = the horizon: total time the episode's commands may
+//     take inside the container (time the model spends thinking is not
+//     counted, so slow hardware does not change the result)
 //
 // The `json:"..."` text after each field is a struct tag. encoding/json reads
 // it to know which JSON key maps to which field, so "success_check" in the
@@ -27,9 +32,14 @@ type Spec struct {
 	Image          string   `json:"image"`
 	Setup          []string `json:"setup"`
 	Steps          []string `json:"steps"`
+	Goal           string   `json:"goal,omitempty"`
+	MaxTurns       int      `json:"max_turns,omitempty"`
 	SuccessCheck   string   `json:"success_check"`
 	TimeoutSeconds int      `json:"timeout_seconds"`
 }
+
+// DefaultMaxTurns caps agent episodes whose spec does not set max_turns.
+const DefaultMaxTurns = 15
 
 // Load reads a task spec from a JSON file and checks it is usable.
 //
@@ -70,7 +80,28 @@ func (s Spec) Validate() error {
 	if s.TimeoutSeconds < 0 {
 		return fmt.Errorf("timeout_seconds must be >= 0")
 	}
+	if s.MaxTurns < 0 {
+		return fmt.Errorf("max_turns must be >= 0")
+	}
+	// A task is either scripted (steps) or agent-driven (goal), not both:
+	// mixing them would make it unclear what the reward measures.
+	if strings.TrimSpace(s.Goal) != "" && len(s.Steps) > 0 {
+		return fmt.Errorf("use either steps or goal, not both")
+	}
 	return nil
+}
+
+// HasGoal reports whether this task is run by an LLM agent.
+func (s Spec) HasGoal() bool {
+	return strings.TrimSpace(s.Goal) != ""
+}
+
+// TurnLimit is MaxTurns, or DefaultMaxTurns when unset.
+func (s Spec) TurnLimit() int {
+	if s.MaxTurns > 0 {
+		return s.MaxTurns
+	}
+	return DefaultMaxTurns
 }
 
 // Horizon converts TimeoutSeconds into a time.Duration, the type Go's timing

@@ -46,3 +46,25 @@ func TestLoadRejectsMissingFields(t *testing.T) {
 		t.Fatal("expected validation error")
 	}
 }
+
+// TestGoalRules: a goal task needs no steps, may not also have steps, and
+// gets a default turn limit.
+func TestGoalRules(t *testing.T) {
+	base := Spec{Name: "g", Image: "alpine", SuccessCheck: "true", Goal: "do it"}
+	if err := base.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !base.HasGoal() || base.TurnLimit() != DefaultMaxTurns {
+		t.Fatalf("HasGoal=%v TurnLimit=%d", base.HasGoal(), base.TurnLimit())
+	}
+	both := base
+	both.Steps = []string{"echo"}
+	if err := both.Validate(); err == nil {
+		t.Fatal("expected error for goal + steps")
+	}
+	neg := base
+	neg.MaxTurns = -1
+	if err := neg.Validate(); err == nil {
+		t.Fatal("expected error for negative max_turns")
+	}
+}

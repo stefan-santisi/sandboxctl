@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sandboxctl/internal/agent"
 	"sandboxctl/internal/reward"
 	"sandboxctl/internal/sandbox"
 	"sandboxctl/internal/task"
@@ -34,6 +35,9 @@ type Options struct {
 	ResultsDir string // where run directories are created (-results)
 	ResetFrom  string // start from this snapshot image instead of spec.Image (-reset-from)
 	Keep       bool   // skip teardown so the container can be inspected (-keep)
+	// Policy drives tasks that have a goal (see internal/agent). It is shared
+	// by all episodes, so it must hold no per-episode state.
+	Policy agent.Policy
 }
 
 // Summary is the one-object result of an episode. It is printed to stdout by
@@ -47,7 +51,10 @@ type Summary struct {
 	ContainerID string  `json:"container_id,omitempty"`
 	Image       string  `json:"image"`
 	TimedOut    bool    `json:"timed_out,omitempty"`
-	Error       string  `json:"error,omitempty"` // infrastructure errors only, not task failures
+	Model       string  `json:"model,omitempty"`       // agent policy, e.g. ollama:mistral
+	Turns       int     `json:"turns,omitempty"`       // commands the agent ran
+	StopReason  string  `json:"stop_reason,omitempty"` // done | max_turns | timeout
+	Error       string  `json:"error,omitempty"`       // infrastructure errors only, not task failures
 	StartedAt   string  `json:"started_at"`
 	FinishedAt  string  `json:"finished_at"`
 	RunDir      string  `json:"run_dir"`
@@ -89,18 +96,12 @@ func Episode(parent context.Context, rt sandbox.Runtime, spec task.Spec, opt Opt
 		Reward:     reward.Fail,
 	}
 
-	// The horizon (timeout) applies to the whole episode, not to each command.
-	// context.WithTimeout returns a child context that expires at
-	// now + horizon. Every container call below uses ctx, so they all share
-	// the one deadline: a slow setup leaves less time for the steps.
-	// cancel releases the timer's resources; the no-op default keeps the
-	// `defer cancel()` valid when there is no timeout.
-	ctx := parent
-	cancel := func() {}
-	if horizon := spec.Horizon(); horizon > 0 {
-		ctx, cancel = context.WithTimeout(parent, horizon)
-	}
-	defer cancel()
+	// The horizon (timeout) is one budget of command time shared by every
+	// command in the episode: a slow setup leaves less time for the steps.
+	// Only time spent running commands in the container counts; time spent
+	// creating the container or waiting for the model to reply does not.
+	// See budget.go.
+	clock := newBudget(parent, spec.Horizon())
 
 	// -reset-from swaps the starting image for a snapshot from an earlier run.
 	image := spec.Image
@@ -111,10 +112,9 @@ func Episode(parent context.Context, rt sandbox.Runtime, spec task.Spec, opt Opt
 
 	// Step 1: create the container. If this fails there is nothing to
 	// snapshot or tear down, so go straight to writing the summary.
-	id, err := rt.Create(ctx, image)
+	id, err := rt.Create(parent, image)
 	if err != nil {
 		summary.Error = err.Error()
-		summary.TimedOut = ctx.Err() == context.DeadlineExceeded
 		return finish(summary, started, runDir)
 	}
 	summary.ContainerID = id
@@ -147,7 +147,7 @@ func Episode(parent context.Context, rt sandbox.Runtime, spec task.Spec, opt Opt
 	timedOut := false
 	for _, phase := range phases {
 		for _, cmd := range phase.cmds {
-			result, execErr := execOne(ctx, rt, id, cmd)
+			result, execErr := clock.exec(rt, id, cmd)
 			result.Phase = phase.name
 			// Log first, so even the command that broke things is recorded.
 			if appendErr := log.Append(result); appendErr != nil {
@@ -156,9 +156,9 @@ func Episode(parent context.Context, rt sandbox.Runtime, spec task.Spec, opt Opt
 			}
 			if execErr != nil {
 				summary.Error = execErr.Error()
-				return snapshotAndFinish(ctx, rt, spec, opt, summary, started, runDir)
+				return snapshotAndFinish(parent, rt, spec, opt, summary, started, runDir)
 			}
-			if result.TimedOut || ctx.Err() == context.DeadlineExceeded {
+			if result.TimedOut || clock.expired() {
 				timedOut = true
 				break
 			}
@@ -169,12 +169,31 @@ func Episode(parent context.Context, rt sandbox.Runtime, spec task.Spec, opt Opt
 		}
 	}
 
+	// Step 3b (goal tasks only): the LLM agent picks and runs commands until
+	// it says it is done, runs out of turns, or runs out of time. See agent.go.
+	if spec.HasGoal() && !timedOut {
+		if opt.Policy == nil {
+			summary.Error = "task has a goal but no agent policy is configured"
+			return snapshotAndFinish(parent, rt, spec, opt, summary, started, runDir)
+		}
+		summary.Model = opt.Policy.Name()
+		stop, agentErr := runAgent(parent, rt, id, spec, opt.Policy, clock, log, &summary)
+		summary.StopReason = stop
+		if agentErr != nil {
+			summary.Error = agentErr.Error()
+			return snapshotAndFinish(parent, rt, spec, opt, summary, started, runDir)
+		}
+		if stop == StopTimeout {
+			timedOut = true
+		}
+	}
+
 	// Step 4: the success_check. It is pre-filled as a "did not run" result
-	// (ExitCode -1) for the case where time already ran out.
+	// (ExitCode -1) for the case where time already ran out (or Ctrl-C).
 	check := sandbox.ExecResult{Cmd: spec.SuccessCheck, Phase: "success_check", ExitCode: -1}
-	if !timedOut && ctx.Err() == nil {
+	if !timedOut && !clock.expired() && parent.Err() == nil {
 		var execErr error
-		check, execErr = execOne(ctx, rt, id, spec.SuccessCheck)
+		check, execErr = clock.exec(rt, id, spec.SuccessCheck)
 		check.Phase = "success_check"
 		if execErr != nil {
 			if appendErr := log.Append(check); appendErr != nil {
@@ -182,7 +201,7 @@ func Episode(parent context.Context, rt sandbox.Runtime, spec task.Spec, opt Opt
 				return finish(summary, started, runDir)
 			}
 			summary.Error = execErr.Error()
-			return snapshotAndFinish(ctx, rt, spec, opt, summary, started, runDir)
+			return snapshotAndFinish(parent, rt, spec, opt, summary, started, runDir)
 		}
 		if check.TimedOut {
 			timedOut = true
@@ -202,13 +221,7 @@ func Episode(parent context.Context, rt sandbox.Runtime, spec task.Spec, opt Opt
 	// Step 5: score it, then snapshot and write the summary.
 	summary.Reward = reward.FromExec(check)
 	summary.TimedOut = timedOut
-	return snapshotAndFinish(ctx, rt, spec, opt, summary, started, runDir)
-}
-
-// execOne runs one command. It is a thin wrapper today, but it gives a single
-// place to add per-command behavior later (retries, output limits, ...).
-func execOne(ctx context.Context, rt sandbox.Runtime, id, cmd string) (sandbox.ExecResult, error) {
-	return rt.Exec(ctx, id, cmd)
+	return snapshotAndFinish(parent, rt, spec, opt, summary, started, runDir)
 }
 
 // snapshotAndFinish commits the container to an image tagged like
@@ -217,9 +230,9 @@ func execOne(ctx context.Context, rt sandbox.Runtime, id, cmd string) (sandbox.E
 // which is useful for debugging and for -reset-from.
 func snapshotAndFinish(ctx context.Context, rt sandbox.Runtime, spec task.Spec, opt Options, summary Summary, started time.Time, runDir string) (Summary, error) {
 	tag := fmt.Sprintf("localhost/sandboxctl-%s:%s", sanitize(spec.Name), filepath.Base(runDir))
-	// After a timeout ctx is already expired, and a command given an expired
+	// After Ctrl-C ctx is already cancelled, and a command given a cancelled
 	// context fails immediately. Use a fresh context so the snapshot still
-	// happens; timed-out runs are often the ones you most want to inspect.
+	// happens; interrupted runs are often the ones you most want to inspect.
 	snapCtx := ctx
 	if ctx.Err() != nil {
 		snapCtx = context.Background()
