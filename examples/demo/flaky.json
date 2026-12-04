@@ -1,0 +1,11 @@
+{
+  "name": "flaky",
+  "image": "docker.io/library/alpine:3.20",
+  "setup": ["true"],
+  "steps": [
+    "n=$(od -An -N1 -tu1 /dev/urandom | tr -d ' '); echo \"roll=$n\"; echo $n > /tmp/roll",
+    "sleep 1"
+  ],
+  "success_check": "test $(cat /tmp/roll) -lt 128",
+  "timeout_seconds": 30
+}

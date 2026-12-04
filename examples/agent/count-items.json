@@ -1,0 +1,9 @@
+{
+  "name": "agent-count-items",
+  "image": "docker.io/library/alpine:3.20",
+  "setup": ["echo 'apple,banana,cherry,date,elderberry' > /tmp/input.csv"],
+  "goal": "/tmp/input.csv holds one line of comma-separated items. Write the number of items, and nothing else, to /tmp/count.txt.",
+  "success_check": "test \"$(tr -d ' \\n' < /tmp/count.txt)\" = 5",
+  "max_turns": 10,
+  "timeout_seconds": 60
+}

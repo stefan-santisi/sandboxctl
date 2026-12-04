@@ -1,0 +1,16 @@
+{
+  "name": "fix-config",
+  "image": "docker.io/library/alpine:3.20",
+  "setup": [
+    "mkdir -p /app",
+    "printf 'port=80O\\nhost=localhost\\n' > /app/app.conf"
+  ],
+  "steps": [
+    "cat /app/app.conf",
+    "grep -n 'port=' /app/app.conf",
+    "sed -i 's/^port=80O$/port=8080/' /app/app.conf",
+    "cat /app/app.conf"
+  ],
+  "success_check": "grep -qx 'port=[0-9]*' /app/app.conf",
+  "timeout_seconds": 60
+}

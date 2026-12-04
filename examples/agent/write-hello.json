@@ -1,0 +1,8 @@
+{
+  "name": "agent-write-hello",
+  "image": "docker.io/library/alpine:3.20",
+  "goal": "Create the file /tmp/hello.txt containing the word hello.",
+  "success_check": "grep -q hello /tmp/hello.txt",
+  "max_turns": 5,
+  "timeout_seconds": 60
+}
