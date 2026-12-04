@@ -7,7 +7,10 @@ import (
 	"time"
 )
 
+// TestLoadAndValidate writes a valid spec to a temp file and loads it back.
 func TestLoadAndValidate(t *testing.T) {
+	// t.TempDir() makes a fresh directory that Go deletes when the test ends,
+	// so tests never leave files behind or interfere with each other.
 	dir := t.TempDir()
 	path := filepath.Join(dir, "task.json")
 	if err := os.WriteFile(path, []byte(`{
@@ -24,11 +27,15 @@ func TestLoadAndValidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Checks that JSON keys mapped to the right fields and that
+	// timeout_seconds became a 5-second Duration.
 	if spec.Name != "demo" || spec.Horizon() != 5*time.Second {
 		t.Fatalf("unexpected spec: %+v", spec)
 	}
 }
 
+// TestLoadRejectsMissingFields makes sure Validate runs inside Load: a spec
+// with only a name (no image, no success_check) must be refused.
 func TestLoadRejectsMissingFields(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.json")

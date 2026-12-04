@@ -1,0 +1,12 @@
+{
+  "name": "slow-step",
+  "image": "docker.io/library/alpine:3.20",
+  "setup": ["true"],
+  "steps": [
+    "echo starting long build",
+    "sleep 30",
+    "touch /tmp/built"
+  ],
+  "success_check": "test -f /tmp/built",
+  "timeout_seconds": 5
+}

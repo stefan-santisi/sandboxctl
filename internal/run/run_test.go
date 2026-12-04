@@ -13,6 +13,13 @@ import (
 	"sandboxctl/internal/task"
 )
 
+// All tests here use sandbox.NewFake() instead of real containers, so they run
+// in about a second and need no podman or docker. See fake.go for how the
+// command text controls the fake ("fail", "hang", "sleep:").
+
+// TestEpisodePassAndTeardown is the happy path: everything succeeds, so we
+// expect reward 1.0, a snapshot, a teardown, and 3 trajectory lines
+// (1 setup + 1 step + 1 success_check).
 func TestEpisodePassAndTeardown(t *testing.T) {
 	rt := sandbox.NewFake()
 	spec := task.Spec{
@@ -39,6 +46,7 @@ func TestEpisodePassAndTeardown(t *testing.T) {
 	if _, err := os.Stat(sum.Trajectory); err != nil {
 		t.Fatal(err)
 	}
+	// Read the trajectory back and count lines, checking each is valid JSON.
 	f, err := os.Open(sum.Trajectory)
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +66,9 @@ func TestEpisodePassAndTeardown(t *testing.T) {
 	}
 }
 
+// TestEpisodeFailingCheck: the fake exits 1 for any command containing
+// "fail", so the check fails. That is a normal outcome (reward 0.0), not an
+// error, so err must still be nil.
 func TestEpisodeFailingCheck(t *testing.T) {
 	rt := sandbox.NewFake()
 	spec := task.Spec{
@@ -75,6 +86,9 @@ func TestEpisodeFailingCheck(t *testing.T) {
 	}
 }
 
+// TestEpisodeTimeout: "hang" blocks until the context ends, so only the 1s
+// horizon can stop it. The test checks that it stops promptly (well under 3s)
+// and is recorded as timed out with reward 0.
 func TestEpisodeTimeout(t *testing.T) {
 	rt := sandbox.NewFake()
 	spec := task.Spec{
@@ -97,6 +111,8 @@ func TestEpisodeTimeout(t *testing.T) {
 	}
 }
 
+// TestResetFrom: with ResetFrom set, the container must be created from that
+// snapshot tag, not from spec.Image. The fake records "image=id" per Create.
 func TestResetFrom(t *testing.T) {
 	rt := sandbox.NewFake()
 	spec := task.Spec{
@@ -116,6 +132,9 @@ func TestResetFrom(t *testing.T) {
 	}
 }
 
+// TestPoolParallel runs the same spec 3 times with 3 workers. All three start
+// in the same second, so this also checks uniqueDir gives each its own
+// directory instead of overwriting one another.
 func TestPoolParallel(t *testing.T) {
 	rt := sandbox.NewFake()
 	spec := task.Spec{Name: "p", Image: "alpine:test", SuccessCheck: "true"}
@@ -125,6 +144,7 @@ func TestPoolParallel(t *testing.T) {
 	if len(out) != 3 {
 		t.Fatalf("len=%d", len(out))
 	}
+	// A map with empty-struct values is Go's idiom for a set.
 	dirs := map[string]struct{}{}
 	for _, r := range out {
 		if r.Err != nil {
@@ -140,6 +160,7 @@ func TestPoolParallel(t *testing.T) {
 	}
 }
 
+// TestKeepSkipsTeardown: with Keep, the container must be left running.
 func TestKeepSkipsTeardown(t *testing.T) {
 	rt := sandbox.NewFake()
 	spec := task.Spec{Name: "keep", Image: "alpine:test", SuccessCheck: "true"}
@@ -152,6 +173,8 @@ func TestKeepSkipsTeardown(t *testing.T) {
 	}
 }
 
+// TestSummaryFile: summary.json on disk must parse back into a Summary with
+// the expected fields, since `sandboxctl list` depends on it.
 func TestSummaryFile(t *testing.T) {
 	rt := sandbox.NewFake()
 	spec := task.Spec{Name: "sum", Image: "alpine:test", SuccessCheck: "true"}
